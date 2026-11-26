@@ -1,14 +1,14 @@
-# Seal-PDF (真透明签章离线版)
+# Seal-PDF (真透明签章与真实矢量 PDF 骑缝盖章离线版)
 
-> 100% Client-Side Offline True-Alpha Handwritten Signature Extractor, Pressure-Sensitive Signature Pad, Compliant Electronic Seal Layout Engine, and Multi-Page Contract Perforation (Straddle) Stamp PDF Exporter.
+> 100% Client-Side Offline True-Alpha Handwritten Signature Extractor, Pressure-Sensitive Signature Pad, Compliant Electronic Seal Layout Engine, and Lossless Vector Multi-Page PDF Perforation (Straddle) Stamp Exporter.
 
 - Live Offline PWA: https://a3152557994-ship-it.github.io/seal-pdf/
 - Repository: https://github.com/a3152557994-ship-it/seal-pdf
 - Product Slug: `seal-pdf`
-- Pricing: Free camera signature transparent extraction & single-page preview; Pro ¥15 RMB lifetime buyout (offline `OPC1.` Ed25519 license — replaces predatory ¥28/week subscriptions)
-- Contact: 3152557994@qq.com / a3152557994@gmail.com
+- Pricing: Free camera signature transparent extraction & single-page stamped vector PDF export; Pro ¥15 RMB lifetime buyout or All-Access Pass (`p="*"`) ¥39 RMB / $14.99 USD (offline `OPC1.` Ed25519 license)
+- Contact: QQ 3152557994 · 3152557994@qq.com / a3152557994@gmail.com
 
 ## Key Technical Features
-1. **Summed-Area Table Adaptive Shadow Removal**: Converts unevenly lit / dim-shadow camera photos of handwritten signatures on paper into 100% pure `Alpha=0` transparent PNGs with black/blue/red ink enhancement.
-2. **Compliant Seal Geometries**: Circular, Oval, and Traditional 2x2 Right-to-Left Legal Square seal layouts with realistic vermilion sponge ink micro-grain. Strictly for authorized self-entity testing and internal workflow use.
-3. **Perforation Seal (骑缝章) Auto-Slicer & Offline PDF 1.4 Generator**: Divides a seal across `N` contract pages with pixel-exact right-edge coordinates and exports multi-page PDFs 100% offline.
+1. **True Vector Multi-Page PDF Engine (Local `pdf.js` + `pdf-lib`)**: Directly loads real `.pdf` contracts with high-DPI preview and embeds 300DPI transparent PNG perforation slices onto each original PDF page while preserving 100% of vector text sharpness.
+2. **Summed-Area Table Adaptive Shadow Removal**: Converts unevenly lit camera photos of handwritten signatures on paper into pure `Alpha=0` transparent PNGs.
+3. **Compliant Seal Geometries**: Circular, Oval, and Traditional 2x2 Right-to-Left Legal Square seal layouts with vermilion sponge ink micro-grain. Strictly for authorized self-entity testing and internal workflow use.

@@ -1,39 +1,93 @@
+import * as pdfjsLib from "./vendor/pdf.min.mjs";
+import * as PDFLibModule from "./vendor/pdf-lib.esm.min.js";
 import {
   PRODUCT_SLUG,
+  SUPPORT_QQ,
+  SUPPORT_EMAIL_QQ,
+  SUPPORT_EMAIL_GMAIL,
+  buildOrderCommand,
   extractTransparentSignature,
   smoothSignatureStrokes,
   renderSealToContext,
   computePerforationSlices,
-  buildMultiPageJpegPdf,
+  createVectorContractSamplePdf,
+  stampContractPdfWithPdfLib,
   verifyLicenseToken,
 } from "./seal-engine.js";
+
+const PDFLib = globalThis.PDFLib || PDFLibModule;
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdf.worker.min.mjs", import.meta.url).toString();
+const CMAP_URL = new URL("./vendor/cmaps/", import.meta.url).toString();
 
 const STORAGE_KEY = "seal_pdf_opc1_token";
 
 let isPro = false;
+let selectedPlan = "single"; // 'single' | 'all_access'
 let activeSigMode = "photo"; // 'photo' | 'pad'
-let activePageIdx = 2; // Default show Page 3 (signature page) so user sees both main stamp & perforation!
+let activePageIdx = 2;
 
-//Canvases
+// Canvases
 const rawSigCanvas = document.getElementById("rawSigCanvas");
 const cleanSigCanvas = document.getElementById("cleanSigCanvas");
 const padCanvas = document.getElementById("padCanvas");
 const sealPreviewCanvas = document.getElementById("sealPreviewCanvas");
 const contractStageCanvas = document.getElementById("contractStageCanvas");
 
-// Offscreen high-res seal canvas (360x360)
+// Offscreen 300DPI+ seal canvas (900x900)
 const hiSealCanvas = document.createElement("canvas");
-hiSealCanvas.width = 360;
-hiSealCanvas.height = 360;
+hiSealCanvas.width = 900;
+hiSealCanvas.height = 900;
 
-// Contract pages array (each is an offscreen Canvas 760x1075)
+/**
+ * Each entry in `contractPages`:
+ * {
+ *   kind: 'pdf' | 'image',
+ *   pdfBytes?: Uint8Array,
+ *   pageIndex?: number,
+ *   imageBytes?: Uint8Array,
+ *   mimeType?: string,
+ *   widthPx: number,
+ *   heightPx: number,
+ *   ptWidth: number,
+ *   ptHeight: number,
+ *   previewCanvas: HTMLCanvasElement,
+ *   label: string
+ * }
+ */
 let contractPages = [];
 
-// Draggable overlays on contract page
+// Normalized overlay coordinates (0..1 relative to page width & height) so any PDF page dimension scales accurately
 const overlays = {
-  sig: { enabled: true, pageIndex: 2, x: 455, y: 845, width: 190, height: 85 },
-  seal: { enabled: true, pageIndex: 2, x: 495, y: 780, width: 156, height: 156 },
+  sig: { enabled: true, pageIndex: 2, xRatio: 0.58, yRatio: 0.785, widthRatio: 0.25, heightRatio: 0.08 },
+  seal: { enabled: true, pageIndex: 2, xRatio: 0.64, yRatio: 0.72, widthRatio: 0.205, heightRatio: 0.145 },
 };
+
+function dataUrlToUint8Array(dataUrl) {
+  const b64 = dataUrl.split(",")[1];
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function copyTextWithFeedback(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+  const fb = document.getElementById("copyFeedbackMsg");
+  if (fb) {
+    fb.textContent = `✅ 已复制${label}：${text}`;
+  }
+}
 
 // ---- 1. Shadowed Camera Signature Synthesis & True-Alpha Extraction ----
 
@@ -42,7 +96,6 @@ function generateShadowedPaperSample() {
   const w = rawSigCanvas.width;
   const h = rawSigCanvas.height;
 
-  // Simulate dim indoor photo of paper: bright warm-gray top-left (235) -> heavy shadow bottom-right (126)
   const img = ctx.createImageData(w, h);
   for (let y = 0; y < h; y += 1) {
     for (let x = 0; x < w; x += 1) {
@@ -59,7 +112,6 @@ function generateShadowedPaperSample() {
   }
   ctx.putImageData(img, 0, 0);
 
-  // Draw realistic handwritten fountain-pen signature right across the dark shadow!
   ctx.save();
   ctx.strokeStyle = "#262930";
   ctx.lineCap = "round";
@@ -79,7 +131,6 @@ function generateShadowedPaperSample() {
   ctx.bezierCurveTo(286, 48, 305, 118, 338, 82);
   ctx.stroke();
 
-  // Expressive underline flourish inside deepest shadow zone
   ctx.lineWidth = 3.2;
   ctx.beginPath();
   ctx.moveTo(72, 134);
@@ -162,7 +213,7 @@ function redrawPadStrokes() {
   ctx.lineJoin = "round";
 
   for (const pts of padStrokes) {
-    const segs = smoothSignatureStrokes(pts, { minWidth: 1.8, maxWidth: 5.8 });
+    const segs = smoothSignatureStrokes(pts, { minWidth: 2.4, maxWidth: 8.2 });
     for (const seg of segs) {
       ctx.lineWidth = seg.width;
       ctx.beginPath();
@@ -221,13 +272,12 @@ document.getElementById("tabPadBtn").addEventListener("click", () => {
   document.getElementById("padModeBox").hidden = false;
   document.getElementById("photoModeBox").hidden = true;
   if (padStrokes.length === 0) {
-    // Seed a graceful sample stroke so user sees immediate stroke smoothing
     padStrokes.push([
-      { x: 110, y: 115, pressure: 0.4, time: 0 },
-      { x: 165, y: 55, pressure: 0.75, time: 25 },
-      { x: 210, y: 130, pressure: 0.6, time: 50 },
-      { x: 280, y: 72, pressure: 0.8, time: 80 },
-      { x: 370, y: 105, pressure: 0.35, time: 115 },
+      { x: 150, y: 165, pressure: 0.4, time: 0 },
+      { x: 240, y: 78, pressure: 0.78, time: 25 },
+      { x: 310, y: 190, pressure: 0.6, time: 50 },
+      { x: 420, y: 102, pressure: 0.82, time: 80 },
+      { x: 560, y: 155, pressure: 0.35, time: 115 },
     ]);
     redrawPadStrokes();
   }
@@ -253,7 +303,7 @@ document.getElementById("sendSigToContractBtn").addEventListener("click", () => 
   document.getElementById("contractStudio").scrollIntoView({ behavior: "smooth" });
 });
 
-// ---- 3. Compliant Seal Designer ----
+// ---- 3. Compliant 300DPI Seal Designer (900x900) ----
 
 function refreshSealCanvas() {
   const shape = document.getElementById("sealShape").value;
@@ -268,7 +318,7 @@ function refreshSealCanvas() {
 
   const hiCtx = hiSealCanvas.getContext("2d");
   renderSealToContext(hiCtx, {
-    size: 360,
+    size: hiSealCanvas.width,
     shape,
     mainText,
     subText,
@@ -292,6 +342,12 @@ function refreshSealCanvas() {
 document.getElementById("applySealOnPageBtn").addEventListener("click", () => {
   overlays.seal.enabled = true;
   overlays.seal.pageIndex = activePageIdx;
+  // Keep square/circular seal visually circular/square regardless of page aspect ratio
+  const pg = contractPages[activePageIdx];
+  if (pg) {
+    overlays.seal.heightRatio = 0.145;
+    overlays.seal.widthRatio = (overlays.seal.heightRatio * pg.ptHeight) / pg.ptWidth;
+  }
   renderContractStage();
   document.getElementById("contractStudio").scrollIntoView({ behavior: "smooth" });
 });
@@ -303,104 +359,160 @@ document.getElementById("applyPerforationBtn").addEventListener("click", () => {
   document.getElementById("contractStudio").scrollIntoView({ behavior: "smooth" });
 });
 
-// ---- 4. Sample 3-Page Contract & Perforation Stamp Slicer ----
+// ---- 4. Real PDF Contract Loader (pdf.js High-DPI Preview + pdf-lib Lossless Vector Export) ----
 
-function buildSampleContractPages() {
-  const W = 760;
-  const H = 1075;
-  const pagesData = [
-    {
-      title: "技术顾问与软件定制服务协议（测试样张）",
-      pageLabel: "第 1 页 / 共 3 页",
-      paragraphs: [
-        "甲方（委托方）：上海瀚海供应链管理有限公司",
-        "乙方（服务方）：星辰数字工作室（内部流转测试主体）",
-        "",
-        "第一条 合作范围与交付标准",
-        "1.1 乙方根据甲方业务需求提供本地离线数据处理工具模块及技术维护支持。",
-        "1.2 全部交付软件包均在甲方本地终端运行，不包含任何第三方云端数据采集组件。",
-        "",
-        "第二条 知识产权与保密义务",
-        "2.1 双方对在履行本协议过程中知悉的商业秘密、合同文本及签章负有严格保密义务。",
-        "2.2 本样张用于演示多页合同右侧边缘『骑缝章 N 等分自动切分』像素级对齐效果。",
-      ],
-    },
-    {
-      title: "技术服务里程碑与验收规范",
-      pageLabel: "第 2 页 / 共 3 页",
-      paragraphs: [
-        "第三条 验收流程与结算周期",
-        "3.1 里程碑一：完成核心算法与单元测试验收（100% 通过），甲方向乙方确认首期节点。",
-        "3.2 里程碑二：完成离线 PWA 封装与打印版式联调，提供完整源代码及操作手册。",
-        "",
-        "第四条 违约责任与争议解决",
-        "4.1 任何一方违反本协议约定导致对方遭受直接损失的，应依法承担相应赔偿责任。",
-        "4.2 请留意本页右侧边缘：系统已自动贴合印章第 2/3 等分骑缝切片！",
-      ],
-    },
-    {
-      title: "签署与生效页（可拖拽移动下方签字与印章）",
-      pageLabel: "第 3 页 / 共 3 页",
-      paragraphs: [
-        "第五条 附则与协议生效",
-        "5.1 本协议一式贰份，甲乙双方各执壹份，自双方授权代表签字并加盖公章及骑缝章之日起生效。",
-        "5.2 未尽事宜由双方另行签订书面补充协议，补充协议与本协议具有同等效力。",
-        "",
-        "",
-        "甲方（盖章）：______________________          乙方（签章）：（已贴入真透明签字与印章）",
-        "",
-        "授权代表签字：______________________          授权代表签字：",
-        "",
-        "签署日期：2026 年 11 月 17 日                 签署日期：2026 年 11 月 17 日",
-      ],
-    },
-  ];
+async function renderPdfBytesToContractPages(pdfBytes, sourceTitle = "合同.pdf") {
+  const loadingTask = pdfjsLib.getDocument({
+    data: pdfBytes.slice(),
+    cMapUrl: CMAP_URL,
+    cMapPacked: true,
+    useSystemFonts: true,
+  });
+  const pdfDoc = await loadingTask.promise;
+  const pages = [];
 
-  contractPages = pagesData.map((p) => {
+  for (let i = 1; i <= pdfDoc.numPages; i += 1) {
+    const page = await pdfDoc.getPage(i);
+    const vp1 = page.getViewport({ scale: 1 });
+    // High-DPI 2.5x render capped safely at 2200px width for crisp Retina clarity & low iOS memory
+    const renderScale = Math.min(2.5, Math.max(1.8, 1780 / Math.max(1, vp1.width)));
+    const vp = page.getViewport({ scale: renderScale });
+
     const c = document.createElement("canvas");
-    c.width = W;
-    c.height = H;
+    c.width = Math.round(vp.width);
+    c.height = Math.round(vp.height);
     const ctx = c.getContext("2d");
     ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, W, H);
+    ctx.fillRect(0, 0, c.width, c.height);
 
-    // Header border
-    ctx.strokeStyle = "#d6d3d1";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(64, 82);
-    ctx.lineTo(W - 64, 82);
-    ctx.stroke();
+    await page.render({ canvasContext: ctx, viewport: vp }).promise;
 
-    ctx.fillStyle = "#78716c";
-    ctx.font = "13px -apple-system, PingFang SC, sans-serif";
-    ctx.fillText("SEAL-PDF OFFLINE CONTRACT WORKSPACE", 64, 66);
-    ctx.fillText(p.pageLabel, W - 165, 66);
+    pages.push({
+      kind: "pdf",
+      pdfBytes,
+      pageIndex: i - 1,
+      widthPx: c.width,
+      heightPx: c.height,
+      ptWidth: vp1.width,
+      ptHeight: vp1.height,
+      previewCanvas: c,
+      label: `${sourceTitle} (第 ${i}/${pdfDoc.numPages} 页)`,
+    });
+  }
+  return pages;
+}
 
-    ctx.fillStyle = "#1c1917";
-    ctx.font = "bold 23px 'Songti SC', 'PingFang SC', serif";
-    ctx.fillText(p.title, 64, 142);
-
-    ctx.font = "16px 'Songti SC', 'PingFang SC', serif";
-    let y = 205;
-    for (const line of p.paragraphs) {
-      if (!line) {
-        y += 22;
-        continue;
-      }
-      ctx.fillText(line, 64, y);
-      y += 42;
-    }
-
-    // Subtle right-edge perforation guide ticks
-    ctx.fillStyle = "#f5f5f4";
-    ctx.fillRect(W - 6, 0, 6, H);
-    return c;
+async function loadImageFileToContractPage(file) {
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const c = await new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      // Preserve crisp original image resolution up to 2480x3508 (300DPI A4) instead of locking to 90DPI!
+      const maxDim = 2600;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const out = document.createElement("canvas");
+      out.width = Math.max(1, Math.round(img.width * scale));
+      out.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = out.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, out.width, out.height);
+      ctx.drawImage(img, 0, 0, out.width, out.height);
+      URL.revokeObjectURL(img.src);
+      resolve(out);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(img.src);
+      reject(new Error(`图片加载失败: ${file.name}`));
+    };
+    img.src = URL.createObjectURL(file);
   });
 
-  activePageIdx = Math.min(activePageIdx, contractPages.length - 1);
-  overlays.sig.pageIndex = contractPages.length - 1;
-  overlays.seal.pageIndex = contractPages.length - 1;
+  const mimeType = file.type === "image/jpeg" ? "image/jpeg" : "image/png";
+  const imageBytes = mimeType === "image/jpeg"
+    ? buf
+    : dataUrlToUint8Array(c.toDataURL("image/png"));
+  const ptWidth = 595.28;
+  const ptHeight = Math.round((ptWidth * (c.height / c.width)) * 100) / 100;
+
+  return {
+    kind: "image",
+    imageBytes,
+    mimeType,
+    widthPx: c.width,
+    heightPx: c.height,
+    ptWidth,
+    ptHeight,
+    previewCanvas: c,
+    label: file.name,
+  };
+}
+
+function updateDocBanner(summaryText) {
+  const banner = document.getElementById("docSourceBanner");
+  if (banner) {
+    banner.innerHTML = summaryText;
+  }
+}
+
+async function buildSampleContractPages() {
+  const samplePdfBytes = await createVectorContractSamplePdf(PDFLib);
+  contractPages = await renderPdfBytesToContractPages(samplePdfBytes, "技术服务协议样张.pdf");
+  activePageIdx = contractPages.length - 1;
+  overlays.sig.pageIndex = activePageIdx;
+  overlays.seal.pageIndex = activePageIdx;
+  const pg = contractPages[activePageIdx];
+  overlays.seal.heightRatio = 0.145;
+  overlays.seal.widthRatio = (overlays.seal.heightRatio * pg.ptHeight) / pg.ptWidth;
+
+  updateDocBanner(
+    `📄 当前合同：<strong>3 页真实矢量 PDF 合同样张 (${pg.ptWidth.toFixed(1)} × ${pg.ptHeight.toFixed(1)} pt · 预览分辨率 ${pg.widthPx}×${pg.heightPx}px)</strong> · 可直接拖入您的真实 <code>.pdf</code> 合同`
+  );
+  rebuildPageTabs();
+  renderPerforationStrip();
+  renderContractStage();
+}
+
+async function handleContractFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+
+  updateDocBanner("⏳ 正在使用本地 pdf.js 高清引擎解析合同页面，请稍候...");
+  const loadedPages = [];
+  let pdfFileCount = 0;
+  let imgFileCount = 0;
+
+  for (const file of files) {
+    const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+    if (isPdf) {
+      pdfFileCount += 1;
+      const pdfBytes = new Uint8Array(await file.arrayBuffer());
+      const pages = await renderPdfBytesToContractPages(pdfBytes, file.name);
+      loadedPages.push(...pages);
+    } else if (file.type.startsWith("image/") || /\.(png|jpe?g|webp|bmp)$/i.test(file.name)) {
+      imgFileCount += 1;
+      const imgPage = await loadImageFileToContractPage(file);
+      loadedPages.push(imgPage);
+    }
+  }
+
+  if (!loadedPages.length) {
+    updateDocBanner("⚠️ 未识别到有效的 .pdf 或图片文件，请选择标准 PDF 合同或 PNG/JPG 图片。");
+    return;
+  }
+
+  contractPages = loadedPages;
+  activePageIdx = contractPages.length - 1;
+  overlays.sig.pageIndex = activePageIdx;
+  overlays.seal.pageIndex = activePageIdx;
+  const lastPg = contractPages[activePageIdx];
+  overlays.seal.heightRatio = 0.145;
+  overlays.seal.widthRatio = (overlays.seal.heightRatio * lastPg.ptHeight) / lastPg.ptWidth;
+
+  const modeTag = pdfFileCount > 0
+    ? `真实矢量 PDF 原件（${pdfFileCount} 份 PDF，共 ${contractPages.length} 页 · 导出时 100% 保留原始矢量文字）`
+    : `高清图片合同（共 ${imgFileCount} 页 · 300DPI 高清 PDF 合成）`;
+  updateDocBanner(`✅ 已加载：<strong>${modeTag}</strong> · 当前页尺寸 ${lastPg.ptWidth.toFixed(1)}×${lastPg.ptHeight.toFixed(1)} pt`);
+
   rebuildPageTabs();
   renderPerforationStrip();
   renderContractStage();
@@ -409,11 +521,11 @@ function buildSampleContractPages() {
 function rebuildPageTabs() {
   const wrap = document.getElementById("contractPageTabs");
   wrap.innerHTML = "";
-  contractPages.forEach((_, idx) => {
+  contractPages.forEach((pg, idx) => {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = idx === activePageIdx ? "btn-secondary btn-sm active" : "btn-secondary btn-sm";
-    btn.textContent = `第 ${idx + 1} 页 / 共 ${contractPages.length} 页`;
+    btn.textContent = `第 ${idx + 1} / ${contractPages.length} 页 (${pg.kind === "pdf" ? "矢量PDF" : "高清图"})`;
     btn.addEventListener("click", () => {
       activePageIdx = idx;
       rebuildPageTabs();
@@ -430,9 +542,9 @@ function renderPerforationStrip() {
   if (!enabled || contractPages.length < 2) return;
 
   const slices = computePerforationSlices(hiSealCanvas.width, hiSealCanvas.height, contractPages.length, {
-    pageWidth: 760,
-    pageHeight: 1075,
-    targetSealHeight: 156,
+    pageWidth: 1240,
+    pageHeight: 1754,
+    targetSealHeight: Math.round(1754 * 0.145),
     verticalRatio: Number(document.getElementById("perfVerticalRange").value || 52) / 100,
   });
 
@@ -440,8 +552,8 @@ function renderPerforationStrip() {
     const item = document.createElement("div");
     item.className = "slice-item";
     const mini = document.createElement("canvas");
-    mini.width = Math.max(16, Math.round(s.srcWidth * 0.24));
-    mini.height = Math.round(s.srcHeight * 0.24);
+    mini.width = Math.max(14, Math.round(s.srcWidth * 0.09));
+    mini.height = Math.round(s.srcHeight * 0.09);
     mini.getContext("2d").drawImage(
       hiSealCanvas,
       s.srcX,
@@ -454,48 +566,70 @@ function renderPerforationStrip() {
       mini.height
     );
     const label = document.createElement("span");
-    label.innerHTML = `<strong>第 ${s.pageNumber}/${s.totalPages} 页右缘骑缝</strong><br>切片宽 ${s.srcWidth}px`;
+    label.innerHTML = `<strong>第 ${s.pageNumber}/${s.totalPages} 页右缘骑缝</strong><br>300DPI 切片 ${s.srcWidth}px`;
     item.appendChild(mini);
     item.appendChild(label);
     strip.appendChild(item);
   });
 }
 
-function composePageToCanvas(pageIndex, outCanvas, includePreviewWatermark) {
-  const basePage = contractPages[pageIndex];
-  outCanvas.width = basePage.width;
-  outCanvas.height = basePage.height;
-  const ctx = outCanvas.getContext("2d");
-  ctx.drawImage(basePage, 0, 0);
+function buildSlicePngBytesList(totalPages) {
+  const slices = computePerforationSlices(hiSealCanvas.width, hiSealCanvas.height, totalPages);
+  return slices.map((s) => {
+    const c = document.createElement("canvas");
+    c.width = s.srcWidth;
+    c.height = s.srcHeight;
+    c.getContext("2d").drawImage(
+      hiSealCanvas,
+      s.srcX,
+      s.srcY,
+      s.srcWidth,
+      s.srcHeight,
+      0,
+      0,
+      s.srcWidth,
+      s.srcHeight
+    );
+    return dataUrlToUint8Array(c.toDataURL("image/png"));
+  });
+}
 
-  // 1. Draw Main Seal if placed on this page
+function composePageToCanvas(pageIndex, outCanvas, includePreviewWatermark) {
+  const pageObj = contractPages[pageIndex];
+  if (!pageObj) return;
+  const baseCanvas = pageObj.previewCanvas;
+  const W = baseCanvas.width;
+  const H = baseCanvas.height;
+  outCanvas.width = W;
+  outCanvas.height = H;
+  const ctx = outCanvas.getContext("2d");
+  ctx.drawImage(baseCanvas, 0, 0);
+
   if (overlays.seal.enabled && overlays.seal.pageIndex === pageIndex) {
     ctx.drawImage(
       hiSealCanvas,
-      overlays.seal.x,
-      overlays.seal.y,
-      overlays.seal.width,
-      overlays.seal.height
+      overlays.seal.xRatio * W,
+      overlays.seal.yRatio * H,
+      overlays.seal.widthRatio * W,
+      overlays.seal.heightRatio * H
     );
   }
 
-  // 2. Draw Transparent Signature if placed on this page
   if (overlays.sig.enabled && overlays.sig.pageIndex === pageIndex) {
     ctx.drawImage(
       getActiveSignatureCanvas(),
-      overlays.sig.x,
-      overlays.sig.y,
-      overlays.sig.width,
-      overlays.sig.height
+      overlays.sig.xRatio * W,
+      overlays.sig.yRatio * H,
+      overlays.sig.widthRatio * W,
+      overlays.sig.heightRatio * H
     );
   }
 
-  // 3. Draw Right-Edge Perforation Slice if enabled and pages >= 2
   if (document.getElementById("enablePerforationToggle").checked && contractPages.length >= 2) {
     const slices = computePerforationSlices(hiSealCanvas.width, hiSealCanvas.height, contractPages.length, {
-      pageWidth: basePage.width,
-      pageHeight: basePage.height,
-      targetSealHeight: 156,
+      pageWidth: W,
+      pageHeight: H,
+      targetSealHeight: H * 0.145,
       verticalRatio: Number(document.getElementById("perfVerticalRange").value || 52) / 100,
     });
     const s = slices[pageIndex];
@@ -506,50 +640,56 @@ function composePageToCanvas(pageIndex, outCanvas, includePreviewWatermark) {
         s.srcY,
         s.srcWidth,
         s.srcHeight,
-        s.destX,
-        s.destY,
-        s.destWidth,
-        s.destHeight
+        s.destXExact,
+        s.destYExact,
+        s.destWidthExact,
+        s.destHeightExact
       );
     }
   }
 
   if (includePreviewWatermark) {
     ctx.save();
-    ctx.fillStyle = "rgba(185, 28, 28, 0.14)";
-    ctx.font = "bold 22px -apple-system, PingFang SC, sans-serif";
-    ctx.translate(basePage.width - 110, basePage.height / 2);
+    ctx.fillStyle = "rgba(185, 28, 28, 0.15)";
+    ctx.font = `bold ${Math.round(H * 0.021)}px -apple-system, PingFang SC, sans-serif`;
+    ctx.translate(W - Math.round(W * 0.13), H / 2);
     ctx.rotate(-Math.PI / 2);
     ctx.textAlign = "center";
-    ctx.fillText("预览模式 · 解锁 Pro (¥15) 导出无水印高清 PDF", 0, 0);
+    ctx.fillText("骑缝预览模式 · 解锁 Pro (¥15) 导出无水印多页矢量 PDF", 0, 0);
     ctx.restore();
   }
 }
 
 function renderContractStage() {
   if (!contractPages.length) return;
-  composePageToCanvas(activePageIdx, contractStageCanvas, !isPro && document.getElementById("enablePerforationToggle").checked);
+  composePageToCanvas(
+    activePageIdx,
+    contractStageCanvas,
+    !isPro && document.getElementById("enablePerforationToggle").checked && contractPages.length >= 2
+  );
 }
 
-// Drag & Drop Signature / Main Seal on contractStageCanvas
+// Drag & Drop Signature / Main Seal on contractStageCanvas using normalized ratios
 let dragTarget = null;
-let dragOffset = { dx: 0, dy: 0 };
+let dragOffset = { dxRatio: 0, dyRatio: 0 };
 
 contractStageCanvas.addEventListener("pointerdown", (e) => {
   const pt = getCanvasCoords(contractStageCanvas, e);
-  // Check sig hit first, then seal hit
+  const rx = pt.x / contractStageCanvas.width;
+  const ry = pt.y / contractStageCanvas.height;
+
   for (const key of ["sig", "seal"]) {
     const item = overlays[key];
     if (
       item.enabled &&
       item.pageIndex === activePageIdx &&
-      pt.x >= item.x &&
-      pt.x <= item.x + item.width &&
-      pt.y >= item.y &&
-      pt.y <= item.y + item.height
+      rx >= item.xRatio &&
+      rx <= item.xRatio + item.widthRatio &&
+      ry >= item.yRatio &&
+      ry <= item.yRatio + item.heightRatio
     ) {
       dragTarget = item;
-      dragOffset = { dx: pt.x - item.x, dy: pt.y - item.y };
+      dragOffset = { dxRatio: rx - item.xRatio, dyRatio: ry - item.yRatio };
       contractStageCanvas.setPointerCapture(e.pointerId);
       break;
     }
@@ -559,8 +699,10 @@ contractStageCanvas.addEventListener("pointerdown", (e) => {
 contractStageCanvas.addEventListener("pointermove", (e) => {
   if (!dragTarget) return;
   const pt = getCanvasCoords(contractStageCanvas, e);
-  dragTarget.x = Math.max(0, Math.min(contractStageCanvas.width - dragTarget.width, pt.x - dragOffset.dx));
-  dragTarget.y = Math.max(0, Math.min(contractStageCanvas.height - dragTarget.height, pt.y - dragOffset.dy));
+  const rx = pt.x / contractStageCanvas.width;
+  const ry = pt.y / contractStageCanvas.height;
+  dragTarget.xRatio = Math.max(0, Math.min(1 - dragTarget.widthRatio, rx - dragOffset.dxRatio));
+  dragTarget.yRatio = Math.max(0, Math.min(1 - dragTarget.heightRatio, ry - dragOffset.dyRatio));
   renderContractStage();
 });
 
@@ -577,43 +719,67 @@ document.getElementById("perfVerticalRange").addEventListener("input", () => {
   renderContractStage();
 });
 
-document.getElementById("contractFilesInput").addEventListener("change", async (e) => {
-  const files = Array.from(e.target.files || []);
-  if (!files.length) return;
-  const loaded = [];
-  for (const file of files) {
-    const bitmapCanvas = await new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        const c = document.createElement("canvas");
-        c.width = 760;
-        c.height = 1075;
-        const ctx = c.getContext("2d");
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, c.width, c.height);
-        const scale = Math.min(c.width / img.width, c.height / img.height);
-        const dw = img.width * scale;
-        const dh = img.height * scale;
-        ctx.drawImage(img, (c.width - dw) / 2, (c.height - dh) / 2, dw, dh);
-        URL.revokeObjectURL(img.src);
-        resolve(c);
-      };
-      img.src = URL.createObjectURL(file);
-    });
-    loaded.push(bitmapCanvas);
+document.getElementById("contractFilesInput").addEventListener("change", (e) => {
+  handleContractFiles(e.target.files);
+});
+
+const dropStage = document.getElementById("contractDropStage");
+dropStage.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  dropStage.classList.add("drag-active");
+});
+dropStage.addEventListener("dragleave", () => {
+  dropStage.classList.remove("drag-active");
+});
+dropStage.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dropStage.classList.remove("drag-active");
+  if (e.dataTransfer?.files?.length) {
+    handleContractFiles(e.dataTransfer.files);
   }
-  contractPages = loaded;
-  activePageIdx = contractPages.length - 1;
-  overlays.sig.pageIndex = activePageIdx;
-  overlays.seal.pageIndex = activePageIdx;
-  rebuildPageTabs();
-  renderPerforationStrip();
-  renderContractStage();
 });
 
 document.getElementById("resetSampleContractBtn").addEventListener("click", buildSampleContractPages);
 
-// ---- 5. Free & Pro Exports ----
+// ---- 5. Free Single-Page Vector PDF / PNG & Pro Multi-Page Perforated Vector PDF Exports ----
+
+function buildOverlayPayloads() {
+  const mainSealPng = dataUrlToUint8Array(hiSealCanvas.toDataURL("image/png"));
+  const sigPng = dataUrlToUint8Array(getActiveSignatureCanvas().toDataURL("image/png"));
+  return {
+    mainSeal: {
+      ...overlays.seal,
+      pngBytes: mainSealPng,
+    },
+    signature: {
+      ...overlays.sig,
+      pngBytes: sigPng,
+    },
+  };
+}
+
+function downloadPdfBytes(pdfBytes, fileName) {
+  const blob = new Blob([pdfBytes], { type: "application/pdf" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+
+// Free single-page stamped vector PDF export (without multi-page Pro perforation)
+document.getElementById("exportFreeSinglePdfBtn").addEventListener("click", async () => {
+  if (!contractPages.length) return;
+  const { mainSeal, signature } = buildOverlayPayloads();
+  const pdfBytes = await stampContractPdfWithPdfLib(PDFLib, {
+    pages: contractPages,
+    onlyPageIndices: [activePageIdx],
+    mainSeal,
+    signature,
+    perforation: { enabled: false },
+  });
+  downloadPdfBytes(pdfBytes, `contract-page-${activePageIdx + 1}-signed.pdf`);
+});
 
 document.getElementById("exportSinglePreviewBtn").addEventListener("click", () => {
   const a = document.createElement("a");
@@ -622,50 +788,36 @@ document.getElementById("exportSinglePreviewBtn").addEventListener("click", () =
   a.click();
 });
 
-function dataUrlToUint8Array(dataUrl) {
-  const b64 = dataUrl.split(",")[1];
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
-document.getElementById("exportProPdfBtn").addEventListener("click", () => {
+document.getElementById("exportProPdfBtn").addEventListener("click", async () => {
   if (!isPro) {
-    document.getElementById("proUnlock").scrollIntoView({ behavior: "smooth" });
-    document.getElementById("opcTokenInput").focus();
-    document.getElementById("activateMsg").style.color = "#b91c1c";
-    document.getElementById("activateMsg").textContent =
-      "💡 请先输入 OPC1. Pro 激活码（¥15 永久买断）以解锁无水印多页骑缝章 PDF 一键离线导出。";
+    openCheckoutModal("single");
     return;
   }
+  if (!contractPages.length) return;
 
-  const tempCanvas = document.createElement("canvas");
-  const pagesPayload = contractPages.map((_, idx) => {
-    composePageToCanvas(idx, tempCanvas, false);
-    const jpegDataUrl = tempCanvas.toDataURL("image/jpeg", 0.94);
-    return {
-      jpegBytes: dataUrlToUint8Array(jpegDataUrl),
-      widthPx: tempCanvas.width,
-      heightPx: tempCanvas.height,
-      pageWidthPt: 595.28,
-      pageHeightPt: 841.89,
-    };
+  const perfEnabled = document.getElementById("enablePerforationToggle").checked && contractPages.length >= 2;
+  const { mainSeal, signature } = buildOverlayPayloads();
+  const slicePngBytesList = perfEnabled ? buildSlicePngBytesList(contractPages.length) : null;
+
+  const pdfBytes = await stampContractPdfWithPdfLib(PDFLib, {
+    pages: contractPages,
+    mainSeal,
+    signature,
+    perforation: {
+      enabled: perfEnabled,
+      slicePngBytesList,
+      sealWidth: hiSealCanvas.width,
+      sealHeight: hiSealCanvas.height,
+      sealHeightRatio: 0.145,
+      verticalRatio: Number(document.getElementById("perfVerticalRange").value || 52) / 100,
+    },
   });
-
-  const pdfBytes = buildMultiPageJpegPdf(pagesPayload);
-  const blob = new Blob([pdfBytes], { type: "application/pdf" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `sealed-contract-${contractPages.length}pages.pdf`;
-  a.click();
-  URL.revokeObjectURL(a.href);
+  downloadPdfBytes(pdfBytes, `sealed-contract-${contractPages.length}pages-vector.pdf`);
 });
 
 document.getElementById("exportProPngZipBtn").addEventListener("click", () => {
   if (!isPro) {
-    document.getElementById("proUnlock").scrollIntoView({ behavior: "smooth" });
-    document.getElementById("opcTokenInput").focus();
+    openCheckoutModal("single");
     return;
   }
   const tempCanvas = document.createElement("canvas");
@@ -673,12 +825,70 @@ document.getElementById("exportProPngZipBtn").addEventListener("click", () => {
     composePageToCanvas(idx, tempCanvas, false);
     const a = document.createElement("a");
     a.href = tempCanvas.toDataURL("image/png");
-    a.download = `sealed-contract-page-${idx + 1}.png`;
+    a.download = `sealed-contract-page-${idx + 1}-hd.png`;
     a.click();
   });
 });
 
-// ---- 6. License Activation & Offline PWA Service Worker ----
+// ---- 6. Unified Checkout Modal & Ed25519 License Activation ----
+
+const checkoutModal = document.getElementById("checkoutModal");
+
+function syncCheckoutPlanUI() {
+  document.getElementById("planSingleCard").classList.toggle("active", selectedPlan === "single");
+  document.getElementById("planAllAccessCard").classList.toggle("active", selectedPlan === "all_access");
+
+  const cmd = buildOrderCommand(selectedPlan, PRODUCT_SLUG);
+  document.getElementById("orderCommandBox").textContent = cmd;
+
+  const subject = selectedPlan === "all_access"
+    ? "选购 OPC 全站通票 p=* (¥39 / $14.99)"
+    : "选购 seal-pdf Pro 单品永久买断 (¥15)";
+  const mailtoHref = `mailto:${SUPPORT_EMAIL_QQ}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(cmd)}`;
+  document.getElementById("mailtoQuickQqLink").href = mailtoHref;
+}
+
+function openCheckoutModal(defaultPlan = "single") {
+  selectedPlan = defaultPlan;
+  syncCheckoutPlanUI();
+  document.getElementById("copyFeedbackMsg").textContent = "";
+  checkoutModal.hidden = false;
+  document.getElementById("modalOpcTokenInput").value = document.getElementById("opcTokenInput").value;
+}
+
+function closeCheckoutModal() {
+  checkoutModal.hidden = true;
+}
+
+document.getElementById("openCheckoutTopBtn").addEventListener("click", () => openCheckoutModal("single"));
+document.getElementById("openSingleCheckoutBtn").addEventListener("click", () => openCheckoutModal("single"));
+document.getElementById("openAllAccessCheckoutBtn").addEventListener("click", () => openCheckoutModal("all_access"));
+document.getElementById("closeCheckoutModalBtn").addEventListener("click", closeCheckoutModal);
+checkoutModal.addEventListener("click", (e) => {
+  if (e.target === checkoutModal) closeCheckoutModal();
+});
+
+document.getElementById("planSingleCard").addEventListener("click", () => {
+  selectedPlan = "single";
+  syncCheckoutPlanUI();
+});
+document.getElementById("planAllAccessCard").addEventListener("click", () => {
+  selectedPlan = "all_access";
+  syncCheckoutPlanUI();
+});
+
+document.getElementById("copyOrderCmdBtn").addEventListener("click", () => {
+  copyTextWithFeedback(buildOrderCommand(selectedPlan, PRODUCT_SLUG), "订单口令");
+});
+document.getElementById("copyQqBtn").addEventListener("click", () => {
+  copyTextWithFeedback(SUPPORT_QQ, "客服 QQ");
+});
+document.getElementById("copyQqMailBtn").addEventListener("click", () => {
+  copyTextWithFeedback(SUPPORT_EMAIL_QQ, "QQ 邮箱");
+});
+document.getElementById("copyGmailBtn").addEventListener("click", () => {
+  copyTextWithFeedback(SUPPORT_EMAIL_GMAIL, "Gmail 邮箱");
+});
 
 function syncProState(unlocked, payload = null) {
   isPro = unlocked;
@@ -686,41 +896,65 @@ function syncProState(unlocked, payload = null) {
   const title = document.getElementById("licenseTitle");
   const pdfBtn = document.getElementById("exportProPdfBtn");
   const pngBtn = document.getElementById("exportProPngZipBtn");
+  const topBtn = document.getElementById("openCheckoutTopBtn");
 
   if (unlocked) {
+    const scopeLabel = payload?.p === "*" ? "全站通票 All-Access" : (payload?.e || PRODUCT_SLUG);
     dot.classList.add("ok");
-    title.textContent = `已解锁 Pro 永久买断版（授权：${payload?.e || PRODUCT_SLUG}）`;
-    pdfBtn.textContent = "⬇️ 导出无水印全套骑缝合同多页 PDF";
-    pngBtn.textContent = "⬇️ 批量导出各页高清无损 PNG";
+    title.textContent = `已解锁 Pro 永久版（授权范围：${scopeLabel}）`;
+    pdfBtn.textContent = "⬇️ 导出无水印全套骑缝合同多页矢量 PDF";
+    pngBtn.textContent = "⬇️ 批量导出各页 300DPI 无损 PNG";
+    topBtn.textContent = "✅ 已解锁 Pro 永久版";
   } else {
     dot.classList.remove("ok");
-    title.textContent = "当前版本：免费版（透明抠图免费 · 骑缝无水印 PDF 需激活）";
+    title.textContent = "当前版本：免费版（透明抠图与单页盖章 PDF 免费 · 多页骑缝 PDF 需激活）";
     pdfBtn.textContent = "🔒 导出无水印全套骑缝合同多页 PDF (Pro ¥15)";
-    pngBtn.textContent = "🔒 批量导出各页高清无损 PNG (Pro)";
+    pngBtn.textContent = "🔒 批量导出各页 300DPI 无损 PNG (Pro)";
+    topBtn.textContent = "💎 解锁 Pro ¥15 · 全站通票 ¥39";
   }
   renderContractStage();
 }
 
-document.getElementById("activateBtn").addEventListener("click", async () => {
-  const token = document.getElementById("opcTokenInput").value.trim();
-  const msg = document.getElementById("activateMsg");
+async function handleTokenActivation(rawToken, feedbackEl) {
+  const token = String(rawToken || "").trim();
   const res = await verifyLicenseToken(token, { expectedProduct: PRODUCT_SLUG });
   if (res.valid) {
     try { localStorage.setItem(STORAGE_KEY, token); } catch {}
-    msg.style.color = "#15803d";
-    msg.textContent = "✅ Ed25519 公钥验签通过！无水印骑缝章与多页合同 PDF 导出已永久解锁。";
+    document.getElementById("opcTokenInput").value = token;
+    document.getElementById("modalOpcTokenInput").value = token;
+    const scopeText = res.payload?.p === "*" ? "全站通票 (p=\"*\")" : "Seal-PDF Pro";
+    feedbackEl.style.color = "#15803d";
+    feedbackEl.textContent = `✅ Ed25519 验签通过（${scopeText}）！无水印骑缝章与多页矢量 PDF 导出已永久解锁。`;
     syncProState(true, res.payload);
+    setTimeout(() => {
+      if (!checkoutModal.hidden) closeCheckoutModal();
+    }, 900);
   } else {
-    msg.style.color = "#b91c1c";
-    msg.textContent = `❌ 激活失败（${res.reason}），请检查完整 OPC1. 激活码。`;
+    feedbackEl.style.color = "#b91c1c";
+    feedbackEl.textContent = `❌ 激活失败（${res.reason}），请检查完整 OPC1. 激活码。`;
     syncProState(false);
   }
+}
+
+document.getElementById("activateBtn").addEventListener("click", () => {
+  handleTokenActivation(
+    document.getElementById("opcTokenInput").value,
+    document.getElementById("activateMsg")
+  );
+});
+
+document.getElementById("modalActivateBtn").addEventListener("click", () => {
+  handleTokenActivation(
+    document.getElementById("modalOpcTokenInput").value,
+    document.getElementById("modalActivateMsg")
+  );
 });
 
 (async () => {
+  syncCheckoutPlanUI();
   refreshSealCanvas();
-  buildSampleContractPages();
   generateShadowedPaperSample();
+  await buildSampleContractPages();
 
   try {
     const saved = localStorage.getItem(STORAGE_KEY);

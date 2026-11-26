@@ -1,7 +1,7 @@
 /**
- * Seal-PDF — 100% Local Offline True-Alpha Signature, Compliant Seal & Perforation Stamp Engine
+ * Seal-PDF — 100% Local Offline True-Alpha Signature, Compliant Seal & Vector PDF Perforation Stamp Engine
  * Works identically in Node.js (ESM) and modern browsers (<script type="module">).
- * Zero external dependencies. Zero server uploads.
+ * Local vendor PDF engine (pdf.js + pdf-lib) with zero cloud uploads.
  *
  * Compliance Notice: Strictly for authorized self-entity testing, internal workflow approval,
  * and personal handwritten signatures. Forging unauthorized third-party seals is strictly prohibited.
@@ -9,12 +9,24 @@
 
 export const PUBLIC_SPKI_BASE64 = "MCowBQYDK2VwAyEAP5NCVP7CT0tgaGLSGMe4r87SjYRWTM6gN6igBZYSXys=";
 export const PRODUCT_SLUG = "seal-pdf";
+export const SINGLE_PRICE_LABEL = "¥15";
+export const ALL_ACCESS_PRICE_LABEL = "¥39 / $14.99";
+export const SUPPORT_QQ = "3152557994";
+export const SUPPORT_EMAIL_QQ = "3152557994@qq.com";
+export const SUPPORT_EMAIL_GMAIL = "a3152557994@gmail.com";
 
 export const INK_COLORS = {
   black: [17, 24, 39],
   blue: [15, 61, 145],
   red: [200, 30, 30],
 };
+
+export function buildOrderCommand(plan = "single", slug = PRODUCT_SLUG) {
+  if (plan === "all_access") {
+    return `【OPC全站通票订单】选购 p="*" 全站通票 (${ALL_ACCESS_PRICE_LABEL})，当前入口：${slug}，请发送通用 OPC1. 离线激活码。`;
+  }
+  return `【单品买断订单】选购 ${slug} Pro 永久买断版 (${SINGLE_PRICE_LABEL})，请发送 ${slug} 专属 OPC1. 离线激活码。`;
+}
 
 // ---- Base64 & Pure-JS Ed25519 Fallback + WebCrypto Verifier ----
 
@@ -242,23 +254,6 @@ function smoothstep(edge0, edge1, x) {
   return t * t * (3 - 2 * t);
 }
 
-/**
- * Extract handwritten signature from an unevenly lit / shadowed camera photo into a
- * 100% pure Alpha-transparent RGBA buffer (Alpha = 0 on shadowed paper background).
- *
- * Uses an O(N) Summed-Area Table (Integral Image) local background estimator so dark shadows
- * across paper corners are cleanly separated from pen strokes.
- *
- * @param {Uint8ClampedArray|Uint8Array} srcRgba
- * @param {number} width
- * @param {number} height
- * @param {object} [options]
- * @param {'original'|'black'|'blue'|'red'} [options.inkColor='black']
- * @param {number} [options.shadowThreshold=18] - Minimum contrast below local paper to register ink
- * @param {number} [options.inkSolidThreshold=46] - Contrast level reaching 100% solid alpha (255)
- * @param {number} [options.windowRadius] - Adaptive window radius in pixels
- * @param {boolean} [options.despeckle=true] - Strip 1px isolated camera noise specks
- */
 export function extractTransparentSignature(srcRgba, width, height, options = {}) {
   const w = Math.max(1, Math.floor(width));
   const h = Math.max(1, Math.floor(height));
@@ -274,7 +269,6 @@ export function extractTransparentSignature(srcRgba, width, height, options = {}
   );
   const despeckle = options.despeckle !== false;
 
-  // Step 1: Compute pixel luminance & chroma + build 2D Integral Image (width+1) x (height+1)
   const lumArr = new Float32Array(totalPixels);
   const chromaArr = new Float32Array(totalPixels);
   const stride = w + 1;
@@ -292,7 +286,6 @@ export function extractTransparentSignature(srcRgba, width, height, options = {}
       const b = srcRgba[p + 2];
       const a = srcRgba[p + 3];
 
-      // Transparent input pixels count as bright white paper
       const lum = a < 16 ? 255 : 0.299 * r + 0.587 * g + 0.114 * b;
       const maxC = Math.max(r, g, b);
       const minC = Math.min(r, g, b);
@@ -304,7 +297,6 @@ export function extractTransparentSignature(srcRgba, width, height, options = {}
     }
   }
 
-  // Step 2: Compute adaptive local background mean & derive smooth ink Alpha
   const alphaBuf = new Uint8Array(totalPixels);
   for (let y = 0; y < h; y += 1) {
     const y0 = Math.max(0, y - radius);
@@ -331,7 +323,6 @@ export function extractTransparentSignature(srcRgba, width, height, options = {}
 
       const localBg = sum / area;
       const lum = lumArr[idx];
-      // Boost colored ink (red/blue pen strokes have strong RGB channel separation vs gray shadows)
       const chromaBoost = Math.max(0, chromaArr[idx] - 26) * 0.7;
       const contrast = localBg - lum + chromaBoost;
 
@@ -344,7 +335,6 @@ export function extractTransparentSignature(srcRgba, width, height, options = {}
     }
   }
 
-  // Step 3: Despeckle isolated 1-pixel camera noise while keeping fine pen tips intact
   let inkPixelCount = 0;
   const presetRgb = INK_COLORS[inkMode] || null;
 
@@ -377,7 +367,6 @@ export function extractTransparentSignature(srcRgba, width, height, options = {}
           out[p + 1] = presetRgb[1];
           out[p + 2] = presetRgb[2];
         } else {
-          // Reconstruct original ink hue with shadow cast normalized out
           const scale = Math.min(1.35, 195 / Math.max(65, lumArr[idx] + 40));
           out[p] = Math.min(240, Math.round(srcRgba[p] * scale * 0.85));
           out[p + 1] = Math.min(240, Math.round(srcRgba[p + 1] * scale * 0.85));
@@ -473,7 +462,6 @@ export function computeArcCharPlacements(text, cx, cy, rx, ry, spanDeg = 220, is
     const theta = isBottom ? centerAngle - t * spanRad : centerAngle + t * spanRad;
     const x = cx + Math.cos(theta) * rx;
     const y = cy + Math.sin(theta) * ry;
-    // Tangent rotation so character upright points outward (top arc) or inward-readable (bottom arc)
     const dx = -Math.sin(theta) * rx;
     const dy = Math.cos(theta) * ry;
     const tangent = Math.atan2(dy, dx);
@@ -566,7 +554,6 @@ export function computeSquareLegalSealLayout(config = {}) {
     fourChars = [rawChars[0] || "印", "之", "测", "试"];
   }
 
-  // Traditional seal reading order: Right-Top (0), Right-Bottom (1), Left-Top (2), Left-Bottom (3)
   const quarter = boxSize / 4;
   const cxRight = x0 + quarter * 3;
   const cxLeft = x0 + quarter;
@@ -587,9 +574,6 @@ export function computeSquareLegalSealLayout(config = {}) {
   };
 }
 
-/**
- * Apply realistic vermilion ink sponge micro-grain & subtle aging distress to RGBA seal pixels.
- */
 export function applyInkTextureNoise(rgba, width, height, options = {}) {
   const intensity = Math.max(0, Math.min(1, Number(options.intensity ?? 0.24)));
   if (intensity <= 0) return rgba;
@@ -609,7 +593,6 @@ export function applyInkTextureNoise(rgba, width, height, options = {}) {
 
     const r1 = nextRand();
     const r2 = nextRand();
-    // Occasional tiny dry-ink fiber pores + subtle opacity modulation
     if (r1 < intensity * 0.16) {
       rgba[aIdx] = Math.round(a * (0.2 + r2 * 0.35));
     } else {
@@ -620,11 +603,8 @@ export function applyInkTextureNoise(rgba, width, height, options = {}) {
   return rgba;
 }
 
-/**
- * Render Circular, Oval, or Square seal onto a 2D CanvasRenderingContext2D.
- */
 export function renderSealToContext(ctx, config = {}) {
-  const size = Number(config.size ?? 360);
+  const size = Number(config.size ?? 900);
   const shape = config.shape || "circular";
   const color = config.color || "#c81e1e";
   const angleDeg = Number(config.rotationDeg ?? -6);
@@ -672,7 +652,6 @@ export function renderSealToContext(ctx, config = {}) {
     ctx.lineWidth = spec.borderWidth;
     ctx.strokeRect(spec.box.x, spec.box.y, spec.box.width, spec.box.height);
 
-    // Subtle inner cross hair guide lines (classic personal seal touch)
     ctx.lineWidth = Math.max(1.5, spec.borderWidth * 0.26);
     ctx.beginPath();
     ctx.moveTo(spec.box.x + spec.box.width / 2, spec.box.y);
@@ -738,17 +717,13 @@ export function renderSealToContext(ctx, config = {}) {
 
 // ---- 4. Multi-Page Perforation Seal (骑缝章) N-Equal Slicer ----
 
-/**
- * Compute exact N-page perforation (straddle) seal slices and right-edge placement coordinates.
- * Guarantees sum of slice `srcWidth` equals `sealWidth` with zero gaps or overlaps.
- */
 export function computePerforationSlices(sealWidth, sealHeight, pageCount, options = {}) {
   const sw = Math.max(2, Math.floor(sealWidth));
   const sh = Math.max(2, Math.floor(sealHeight));
   const n = Math.max(2, Math.floor(pageCount));
   const pageWidth = Number(options.pageWidth ?? 1240);
   const pageHeight = Number(options.pageHeight ?? 1754);
-  const targetSealHeight = Number(options.targetSealHeight ?? Math.round(pageHeight * 0.14));
+  const targetSealHeight = Number(options.targetSealHeight ?? Math.round(pageHeight * 0.145));
   const verticalRatio = Math.max(0.05, Math.min(0.95, Number(options.verticalRatio ?? 0.5)));
   const scale = targetSealHeight / sh;
 
@@ -757,10 +732,15 @@ export function computePerforationSlices(sealWidth, sealHeight, pageCount, optio
     const x0 = Math.round((i * sw) / n);
     const x1 = Math.round(((i + 1) * sw) / n);
     const srcWidth = Math.max(1, x1 - x0);
-    const destWidth = Math.max(1, Math.round(srcWidth * scale));
-    const destHeight = Math.round(targetSealHeight);
+    const destWidthExact = srcWidth * scale;
+    const destHeightExact = targetSealHeight;
+    const destXExact = pageWidth - destWidthExact;
+    const destYExact = (pageHeight - destHeightExact) * verticalRatio;
+
+    const destWidth = Math.max(1, Math.round(destWidthExact));
+    const destHeight = Math.round(destHeightExact);
     const destX = pageWidth - destWidth;
-    const destY = Math.round((pageHeight - destHeight) * verticalRatio);
+    const destY = Math.round(destYExact);
 
     slices.push({
       pageIndex: i,
@@ -774,15 +754,16 @@ export function computePerforationSlices(sealWidth, sealHeight, pageCount, optio
       destY,
       destWidth,
       destHeight,
+      destXExact,
+      destYExact,
+      destWidthExact,
+      destHeightExact,
       edge: "right",
     });
   }
   return slices;
 }
 
-/**
- * Slice an RGBA bitmap vertically according to `computePerforationSlices` output.
- */
 export function sliceRgbaImage(srcRgba, width, height, slices) {
   return slices.map((s) => {
     const out = new Uint8ClampedArray(s.srcWidth * s.srcHeight * 4);
@@ -805,14 +786,427 @@ export function sliceRgbaImage(srcRgba, width, height, slices) {
   });
 }
 
-// ---- 5. Pure-JS Offline Multi-Page PDF Binary Generator (DCTDecode JPEG Pages) ----
+// ---- 5. Lossless True-Alpha RGBA PNG Encoder (Works identically in Browser & Node) ----
+
+const CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i += 1) {
+    c = CRC32_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function adler32(bytes) {
+  let s1 = 1;
+  let s2 = 0;
+  for (let i = 0; i < bytes.length; i += 1) {
+    s1 = (s1 + bytes[i]) % 65521;
+    s2 = (s2 + s1) % 65521;
+  }
+  return ((s2 << 16) | s1) >>> 0;
+}
+
+function writeU32BE(buf, offset, val) {
+  buf[offset] = (val >>> 24) & 0xff;
+  buf[offset + 1] = (val >>> 16) & 0xff;
+  buf[offset + 2] = (val >>> 8) & 0xff;
+  buf[offset + 3] = val & 0xff;
+}
+
+function makePngChunk(typeAscii, dataBytes) {
+  const chunk = new Uint8Array(12 + dataBytes.length);
+  writeU32BE(chunk, 0, dataBytes.length);
+  for (let i = 0; i < 4; i += 1) chunk[4 + i] = typeAscii.charCodeAt(i);
+  chunk.set(dataBytes, 8);
+  const crcVal = crc32(chunk.subarray(4, 8 + dataBytes.length));
+  writeU32BE(chunk, 8 + dataBytes.length, crcVal);
+  return chunk;
+}
 
 /**
- * Build a standards-compliant multi-page PDF 1.4 document from an array of JPEG byte buffers.
- * Runs 100% offline in browser or Node.js with zero dependencies.
- * @param {Array<{jpegBytes: Uint8Array, widthPx: number, heightPx: number, pageWidthPt?: number, pageHeightPt?: number}>} pages
- * @returns {Uint8Array}
+ * Encode raw 8-bit RGBA pixels into a valid lossless True-Alpha PNG byte buffer.
  */
+export function encodeRgbaToPng(rgba, width, height) {
+  const w = Math.max(1, Math.floor(width));
+  const h = Math.max(1, Math.floor(height));
+  const rowBytes = w * 4 + 1;
+  const rawScanlines = new Uint8Array(rowBytes * h);
+  for (let y = 0; y < h; y += 1) {
+    const dstOff = y * rowBytes;
+    rawScanlines[dstOff] = 0; // Filter type 0 (None)
+    const srcOff = y * w * 4;
+    rawScanlines.set(rgba.subarray(srcOff, srcOff + w * 4), dstOff + 1);
+  }
+
+  // Zlib stream with RFC1951 stored blocks (65535 bytes max per block)
+  const maxBlock = 65535;
+  const numBlocks = Math.max(1, Math.ceil(rawScanlines.length / maxBlock));
+  const zlibLen = 2 + numBlocks * 5 + rawScanlines.length + 4;
+  const zlibBuf = new Uint8Array(zlibLen);
+  zlibBuf[0] = 0x78;
+  zlibBuf[1] = 0x01;
+  let zPos = 2;
+  for (let b = 0; b < numBlocks; b += 1) {
+    const start = b * maxBlock;
+    const end = Math.min(rawScanlines.length, start + maxBlock);
+    const len = end - start;
+    const isLast = b === numBlocks - 1 ? 1 : 0;
+    zlibBuf[zPos] = isLast;
+    zlibBuf[zPos + 1] = len & 0xff;
+    zlibBuf[zPos + 2] = (len >>> 8) & 0xff;
+    const nlen = (~len) & 0xffff;
+    zlibBuf[zPos + 3] = nlen & 0xff;
+    zlibBuf[zPos + 4] = (nlen >>> 8) & 0xff;
+    zlibBuf.set(rawScanlines.subarray(start, end), zPos + 5);
+    zPos += 5 + len;
+  }
+  writeU32BE(zlibBuf, zPos, adler32(rawScanlines));
+
+  const ihdr = new Uint8Array(13);
+  writeU32BE(ihdr, 0, w);
+  writeU32BE(ihdr, 4, h);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // color type 6 = Truecolor with Alpha (RGBA)
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const sig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+  const cIhdr = makePngChunk("IHDR", ihdr);
+  const cIdat = makePngChunk("IDAT", zlibBuf);
+  const cIend = makePngChunk("IEND", new Uint8Array(0));
+
+  const out = new Uint8Array(sig.length + cIhdr.length + cIdat.length + cIend.length);
+  let p = 0;
+  for (const part of [sig, cIhdr, cIdat, cIend]) {
+    out.set(part, p);
+    p += part.length;
+  }
+  return out;
+}
+
+// ---- 6. True Vector PDF Contract Generator & pdf-lib Multi-Page Perforation Stamper ----
+
+function toUtf16BeHex(str) {
+  let hex = "";
+  for (let i = 0; i < str.length; i += 1) {
+    hex += str.charCodeAt(i).toString(16).padStart(4, "0");
+  }
+  return hex.toUpperCase();
+}
+
+function registerStandardCjkFont(pdfDoc, pdfLib) {
+  const ctx = pdfDoc.context;
+  const cidSystemInfo = ctx.obj({
+    Registry: pdfLib.PDFString.of("Adobe"),
+    Ordering: pdfLib.PDFString.of("GB1"),
+    Supplement: 5,
+  });
+  const fontDescriptor = ctx.obj({
+    Type: "FontDescriptor",
+    FontName: "STSong-Light",
+    Flags: 4,
+    FontBBox: [-250, -143, 1000, 857],
+    ItalicAngle: 0,
+    Ascent: 857,
+    Descent: -143,
+    CapHeight: 857,
+    StemV: 80,
+  });
+  const fontDescRef = ctx.register(fontDescriptor);
+  const cidFont = ctx.obj({
+    Type: "Font",
+    Subtype: "CIDFontType0",
+    BaseFont: "STSong-Light",
+    CIDSystemInfo: cidSystemInfo,
+    FontDescriptor: fontDescRef,
+    DW: 1000,
+    W: [1, 95, 500],
+  });
+  const cidFontRef = ctx.register(cidFont);
+  const toUnicodeCmap = [
+    "/CIDInit /ProcSet findresource begin",
+    "12 dict begin",
+    "begincmap",
+    "/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def",
+    "/CMapName /Adobe-Identity-UCS def",
+    "/CMapType 2 def",
+    "1 begincodespacerange",
+    "<0000> <FFFF>",
+    "endcodespacerange",
+    "1 beginbfrange",
+    "<0000> <FFFF> <0000>",
+    "endbfrange",
+    "endcmap",
+    "CMapName currentdict /CMap defineresource pop",
+    "end",
+    "end",
+  ].join("\n");
+  const toUnicodeRef = ctx.register(ctx.flateStream(toUnicodeCmap));
+  const type0Font = ctx.obj({
+    Type: "Font",
+    Subtype: "Type0",
+    BaseFont: "STSong-Light-UniGB-UTF16-H",
+    Encoding: "UniGB-UTF16-H",
+    DescendantFonts: [cidFontRef],
+    ToUnicode: toUnicodeRef,
+  });
+  return ctx.register(type0Font);
+}
+
+/**
+ * Create a genuine 3-page A4 vector PDF contract (with selectable vector Chinese & English text)
+ * using pdf-lib so users can immediately test lossless vector PDF perforation stamping.
+ */
+export async function createVectorContractSamplePdf(pdfLib) {
+  const doc = await pdfLib.PDFDocument.create();
+  const cjkRef = registerStandardCjkFont(doc, pdfLib);
+  const W = 595.28;
+  const H = 841.89;
+
+  const pagesData = [
+    {
+      title: "技术顾问与软件定制服务协议（矢量PDF样张）",
+      pageLabel: "Page 1 / 3",
+      paragraphs: [
+        "甲方（委托方）：上海瀚海供应链管理有限公司",
+        "乙方（服务方）：星辰数字工作室（内部流转测试主体）",
+        "",
+        "第一条 合作范围与交付标准",
+        "1.1 乙方根据甲方业务需求提供纯本地离线数据处理模块及维护支持。",
+        "1.2 交付软件包均在本地终端运行，零云端上传，守护合同商业机密。",
+        "",
+        "第二条 真实 PDF 矢量文字无损盖章说明",
+        "2.1 本样张为真实多页矢量 PDF 文档，放大 400% 文字边缘依然锐利清晰。",
+        "2.2 右侧边缘已自动匹配第 1/3 等分 300DPI 真透明底骑缝章切片。",
+      ],
+    },
+    {
+      title: "技术服务里程碑与验收结算条款",
+      pageLabel: "Page 2 / 3",
+      paragraphs: [
+        "第三条 验收流程与结算周期",
+        "3.1 里程碑一：完成核心引擎与自动化测试验收（100% 通过）。",
+        "3.2 里程碑二：完成离线 PWA 封装与矢量 PDF 签章联调。",
+        "",
+        "第四条 保密责任与争议解决",
+        "4.1 双方对履行本协议过程中知悉的合同原件与印章图形负有保密义务。",
+        "4.2 请观察本页右边缘：系统已精准贴合第 2/3 等分骑缝切片且不遮挡底字。",
+      ],
+    },
+    {
+      title: "签署与生效页（支持拖拽签字与主章落款）",
+      pageLabel: "Page 3 / 3",
+      paragraphs: [
+        "第五条 附则与协议生效",
+        "5.1 本协议一式贰份，甲乙双方各执壹份，自签字并加盖公章及骑缝章之日起生效。",
+        "5.2 未尽事宜由双方另行签订书面补充协议，与本协议具有同等法律效力。",
+        "",
+        "",
+        "甲方（盖章）：__________________      乙方（签章）：（下方可自由拖拽签字与印章）",
+        "",
+        "代表签字：______________________      代表签字：",
+        "",
+        "签署日期：2026 年 11 月 26 日         签署日期：2026 年 11 月 26 日",
+      ],
+    },
+  ];
+
+  for (const p of pagesData) {
+    const page = doc.addPage([W, H]);
+    page.drawLine({
+      start: { x: 48, y: H - 64 },
+      end: { x: W - 48, y: H - 64 },
+      thickness: 1,
+      color: pdfLib.rgb(0.82, 0.81, 0.8),
+    });
+
+    const existingRes = page.node.Resources();
+    if (existingRes) {
+      let fontDict = existingRes.lookup(pdfLib.PDFName.of("Font"));
+      if (!fontDict) {
+        fontDict = doc.context.obj({});
+        existingRes.set(pdfLib.PDFName.of("Font"), fontDict);
+      }
+      fontDict.set(pdfLib.PDFName.of("F_CJK"), cjkRef);
+    } else {
+      page.node.set(pdfLib.PDFName.of("Resources"), doc.context.obj({ Font: { F_CJK: cjkRef } }));
+    }
+
+    let ops = "q\n";
+    ops += `0.45 0.43 0.41 rg BT /F_CJK 10 Tf 1 0 0 1 48 ${(H - 52).toFixed(2)} Tm <${toUtf16BeHex("SEAL-PDF VECTOR CONTRACT")}> Tj ET\n`;
+    ops += `0.45 0.43 0.41 rg BT /F_CJK 10 Tf 1 0 0 1 ${(W - 110).toFixed(2)} ${(H - 52).toFixed(2)} Tm <${toUtf16BeHex(p.pageLabel)}> Tj ET\n`;
+    ops += `0.11 0.10 0.09 rg BT /F_CJK 17 Tf 1 0 0 1 48 ${(H - 110).toFixed(2)} Tm <${toUtf16BeHex(p.title)}> Tj ET\n`;
+
+    let y = H - 158;
+    for (const line of p.paragraphs) {
+      if (!line) {
+        y -= 18;
+        continue;
+      }
+      ops += `0.15 0.14 0.13 rg BT /F_CJK 12 Tf 1 0 0 1 48 ${y.toFixed(2)} Tm <${toUtf16BeHex(line)}> Tj ET\n`;
+      y -= 32;
+    }
+    ops += "Q\n";
+    const stream = doc.context.flateStream(ops);
+    page.node.addContentStream(doc.context.register(stream));
+  }
+
+  return doc.save();
+}
+
+/**
+ * Stamp a multi-page real PDF (or mixed PDF + image pages) using `pdf-lib` while 100% preserving
+ * original vector text, fonts, and page dimensions on uploaded `.pdf` pages!
+ *
+ * @param {object} pdfLib - Loaded PDFLib namespace (`PDFDocument`, etc.)
+ * @param {object} options
+ * @param {Array} options.pages - Source pages (`{ kind: 'pdf', pdfBytes, pageIndex }` or `{ kind: 'image', imageBytes, mimeType, widthPx, heightPx }`)
+ * @param {number[]|null} [options.onlyPageIndices] - Optional subset of original page indices to export (e.g. `[activeIdx]` for free single-page export)
+ * @param {object|null} [options.mainSeal] - `{ pngBytes, pageIndex, xRatio, yRatio, widthRatio, heightRatio }`
+ * @param {object|null} [options.signature] - `{ pngBytes, pageIndex, xRatio, yRatio, widthRatio, heightRatio }`
+ * @param {object|null} [options.perforation] - `{ enabled, slicePngBytesList?, sealRgba?, sealWidth?, sealHeight?, sealHeightRatio?, verticalRatio? }`
+ * @returns {Promise<Uint8Array>} Valid `%PDF-` bytes
+ */
+export async function stampContractPdfWithPdfLib(pdfLib, options = {}) {
+  const { PDFDocument } = pdfLib;
+  const sourcePages = options.pages || [];
+  if (sourcePages.length === 0) {
+    throw new Error("At least one contract page is required");
+  }
+
+  const targetIndices = Array.isArray(options.onlyPageIndices) && options.onlyPageIndices.length > 0
+    ? options.onlyPageIndices
+    : sourcePages.map((_, idx) => idx);
+
+  const outDoc = await PDFDocument.create();
+  const loadedSrcDocCache = new Map();
+
+  async function getLoadedSrcDoc(pdfBytes) {
+    for (const [keyBytes, doc] of loadedSrcDocCache.entries()) {
+      if (keyBytes === pdfBytes) return doc;
+    }
+    const loaded = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
+    loadedSrcDocCache.set(pdfBytes, loaded);
+    return loaded;
+  }
+
+  // Prepare perforation slice PNGs across the full N-page contract when enabled
+  const perf = options.perforation || null;
+  let perfSlicePngs = null;
+  if (perf && perf.enabled && sourcePages.length >= 2) {
+    if (Array.isArray(perf.slicePngBytesList) && perf.slicePngBytesList.length === sourcePages.length) {
+      perfSlicePngs = perf.slicePngBytesList;
+    } else if (perf.sealRgba && perf.sealWidth && perf.sealHeight) {
+      const slices = computePerforationSlices(perf.sealWidth, perf.sealHeight, sourcePages.length);
+      const slicedRgba = sliceRgbaImage(perf.sealRgba, perf.sealWidth, perf.sealHeight, slices);
+      perfSlicePngs = slicedRgba.map((s) => encodeRgbaToPng(s.rgba, s.srcWidth, s.srcHeight));
+    }
+  }
+
+  let embeddedMainSeal = null;
+  if (options.mainSeal?.pngBytes) {
+    embeddedMainSeal = await outDoc.embedPng(options.mainSeal.pngBytes);
+  }
+  let embeddedSig = null;
+  if (options.signature?.pngBytes) {
+    embeddedSig = await outDoc.embedPng(options.signature.pngBytes);
+  }
+
+  const sealWidthPx = Number(perf?.sealWidth ?? 900);
+  const sealHeightPx = Number(perf?.sealHeight ?? 900);
+  const sealHeightRatio = Number(perf?.sealHeightRatio ?? (156 / 1075));
+  const verticalRatio = Math.max(0.05, Math.min(0.95, Number(perf?.verticalRatio ?? 0.52)));
+
+  for (const origIdx of targetIndices) {
+    const src = sourcePages[origIdx];
+    if (!src) continue;
+
+    let outPage;
+    if (src.kind === "pdf" && src.pdfBytes) {
+      const srcDoc = await getLoadedSrcDoc(src.pdfBytes);
+      const [copiedPage] = await outDoc.copyPages(srcDoc, [src.pageIndex ?? 0]);
+      outPage = outDoc.addPage(copiedPage);
+    } else if (src.kind === "image" && src.imageBytes) {
+      const wPx = Math.max(1, Number(src.widthPx || 1240));
+      const hPx = Math.max(1, Number(src.heightPx || 1754));
+      const ptW = Number(src.pageWidthPt || 595.28);
+      const ptH = Number(src.pageHeightPt || Math.round((ptW * (hPx / wPx)) * 100) / 100);
+      outPage = outDoc.addPage([ptW, ptH]);
+      const isJpeg = src.mimeType === "image/jpeg" || (src.imageBytes[0] === 0xff && src.imageBytes[1] === 0xd8);
+      const embBg = isJpeg
+        ? await outDoc.embedJpg(src.imageBytes)
+        : await outDoc.embedPng(src.imageBytes);
+      outPage.drawImage(embBg, { x: 0, y: 0, width: ptW, height: ptH });
+    } else {
+      throw new Error(`Unsupported contract page source at index ${origIdx}`);
+    }
+
+    const mediaBox = outPage.getMediaBox();
+    const boxX = Number(mediaBox.x || 0);
+    const boxY = Number(mediaBox.y || 0);
+    const ptW = Number(mediaBox.width || 595.28);
+    const ptH = Number(mediaBox.height || 841.89);
+
+    // 1. Draw Main Seal if placed on this page
+    if (embeddedMainSeal && options.mainSeal.enabled !== false && options.mainSeal.pageIndex === origIdx) {
+      const wPt = options.mainSeal.widthRatio * ptW;
+      const hPt = options.mainSeal.heightRatio * ptH;
+      const xPt = boxX + options.mainSeal.xRatio * ptW;
+      const yPt = boxY + ptH - options.mainSeal.yRatio * ptH - hPt;
+      outPage.drawImage(embeddedMainSeal, { x: xPt, y: yPt, width: wPt, height: hPt });
+    }
+
+    // 2. Draw Transparent Signature if placed on this page
+    if (embeddedSig && options.signature.enabled !== false && options.signature.pageIndex === origIdx) {
+      const wPt = options.signature.widthRatio * ptW;
+      const hPt = options.signature.heightRatio * ptH;
+      const xPt = boxX + options.signature.xRatio * ptW;
+      const yPt = boxY + ptH - options.signature.yRatio * ptH - hPt;
+      outPage.drawImage(embeddedSig, { x: xPt, y: yPt, width: wPt, height: hPt });
+    }
+
+    // 3. Draw Right-Edge Perforation Slice if enabled
+    if (perfSlicePngs && perfSlicePngs[origIdx]) {
+      const n = sourcePages.length;
+      const x0 = Math.round((origIdx * sealWidthPx) / n);
+      const x1 = Math.round(((origIdx + 1) * sealWidthPx) / n);
+      const srcSliceW = Math.max(1, x1 - x0);
+      const targetSealHeightPt = ptH * sealHeightRatio;
+      const scalePt = targetSealHeightPt / sealHeightPx;
+      const destWidthPt = srcSliceW * scalePt;
+      const destHeightPt = targetSealHeightPt;
+      const destXPt = boxX + ptW - destWidthPt;
+      const topOffsetPt = (ptH - destHeightPt) * verticalRatio;
+      const destYPt = boxY + ptH - topOffsetPt - destHeightPt;
+
+      const embSlice = await outDoc.embedPng(perfSlicePngs[origIdx]);
+      outPage.drawImage(embSlice, {
+        x: destXPt,
+        y: destYPt,
+        width: destWidthPt,
+        height: destHeightPt,
+      });
+    }
+  }
+
+  return outDoc.save();
+}
+
+// ---- 7. Legacy Pure-JS Offline Multi-Page PDF 1.4 Fallback ----
+
 export function buildMultiPageJpegPdf(pages) {
   if (!Array.isArray(pages) || pages.length === 0) {
     throw new Error("At least one page is required to generate PDF");
@@ -827,23 +1221,14 @@ export function buildMultiPageJpegPdf(pages) {
   };
   const pushStr = (s) => pushBytes(enc.encode(s));
 
-  // Object numbering:
-  // 1: Catalog
-  // 2: Pages root
-  // For page i (0..N-1):
-  //   3 + i*3     : Page object
-  //   3 + i*3 + 1 : Image XObject
-  //   3 + i*3 + 2 : Content stream
   const totalObjects = 2 + pages.length * 3;
   const offsets = new Array(totalObjects + 1).fill(0);
 
   pushStr("%PDF-1.4\n%\xFF\xFF\xFF\xFF\n");
 
-  // Obj 1: Catalog
   offsets[1] = offset;
   pushStr("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
 
-  // Obj 2: Pages
   const kidsRefs = pages.map((_, i) => `${3 + i * 3} 0 R`).join(" ");
   offsets[2] = offset;
   pushStr(`2 0 obj\n<< /Type /Pages /Count ${pages.length} /Kids [ ${kidsRefs} ] >>\nendobj\n`);
@@ -856,7 +1241,6 @@ export function buildMultiPageJpegPdf(pages) {
     const ph = Number(p.pageHeightPt ?? 841.89).toFixed(2);
     const imgName = `/Im${i + 1}`;
 
-    // Page object
     offsets[pageObjId] = offset;
     pushStr(
       `${pageObjId} 0 obj\n` +
@@ -865,7 +1249,6 @@ export function buildMultiPageJpegPdf(pages) {
         `/Contents ${contentObjId} 0 R >>\nendobj\n`
     );
 
-    // JPEG XObject
     const jpeg = p.jpegBytes instanceof Uint8Array ? p.jpegBytes : new Uint8Array(p.jpegBytes);
     offsets[imgObjId] = offset;
     pushStr(
@@ -876,7 +1259,6 @@ export function buildMultiPageJpegPdf(pages) {
     pushBytes(jpeg);
     pushStr("\nendstream\nendobj\n");
 
-    // Content stream drawing full-bleed page image
     const drawCmd = `q\n${pw} 0 0 ${ph} 0 0 cm\n${imgName} Do\nQ\n`;
     const drawBytes = enc.encode(drawCmd);
     offsets[contentObjId] = offset;
