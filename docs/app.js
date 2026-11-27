@@ -1,28 +1,22 @@
 import * as pdfjsLib from "./vendor/pdf.min.mjs";
 import * as PDFLibModule from "./vendor/pdf-lib.esm.min.js";
 import {
-  PRODUCT_SLUG,
   SUPPORT_QQ,
   SUPPORT_EMAIL_QQ,
   SUPPORT_EMAIL_GMAIL,
-  buildOrderCommand,
   extractTransparentSignature,
   smoothSignatureStrokes,
   renderSealToContext,
   computePerforationSlices,
   createVectorContractSamplePdf,
   stampContractPdfWithPdfLib,
-  verifyLicenseToken,
 } from "./seal-engine.js";
 
 const PDFLib = globalThis.PDFLib || PDFLibModule;
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdf.worker.min.mjs", import.meta.url).toString();
 const CMAP_URL = new URL("./vendor/cmaps/", import.meta.url).toString();
 
-const STORAGE_KEY = "seal_pdf_opc1_token";
-
-let isPro = false;
-let selectedPlan = "single"; // 'single' | 'all_access'
+let isPro = true;
 let activeSigMode = "photo"; // 'photo' | 'pad'
 let activePageIdx = 2;
 
@@ -38,25 +32,8 @@ const hiSealCanvas = document.createElement("canvas");
 hiSealCanvas.width = 900;
 hiSealCanvas.height = 900;
 
-/**
- * Each entry in `contractPages`:
- * {
- *   kind: 'pdf' | 'image',
- *   pdfBytes?: Uint8Array,
- *   pageIndex?: number,
- *   imageBytes?: Uint8Array,
- *   mimeType?: string,
- *   widthPx: number,
- *   heightPx: number,
- *   ptWidth: number,
- *   ptHeight: number,
- *   previewCanvas: HTMLCanvasElement,
- *   label: string
- * }
- */
 let contractPages = [];
 
-// Normalized overlay coordinates (0..1 relative to page width & height) so any PDF page dimension scales accurately
 const overlays = {
   sig: { enabled: true, pageIndex: 2, xRatio: 0.58, yRatio: 0.785, widthRatio: 0.25, heightRatio: 0.08 },
   seal: { enabled: true, pageIndex: 2, xRatio: 0.64, yRatio: 0.72, widthRatio: 0.205, heightRatio: 0.145 },
@@ -342,7 +319,6 @@ function refreshSealCanvas() {
 document.getElementById("applySealOnPageBtn").addEventListener("click", () => {
   overlays.seal.enabled = true;
   overlays.seal.pageIndex = activePageIdx;
-  // Keep square/circular seal visually circular/square regardless of page aspect ratio
   const pg = contractPages[activePageIdx];
   if (pg) {
     overlays.seal.heightRatio = 0.145;
@@ -374,7 +350,6 @@ async function renderPdfBytesToContractPages(pdfBytes, sourceTitle = "合同.pdf
   for (let i = 1; i <= pdfDoc.numPages; i += 1) {
     const page = await pdfDoc.getPage(i);
     const vp1 = page.getViewport({ scale: 1 });
-    // High-DPI 2.5x render capped safely at 2200px width for crisp Retina clarity & low iOS memory
     const renderScale = Math.min(2.5, Math.max(1.8, 1780 / Math.max(1, vp1.width)));
     const vp = page.getViewport({ scale: renderScale });
 
@@ -407,7 +382,6 @@ async function loadImageFileToContractPage(file) {
   const c = await new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-      // Preserve crisp original image resolution up to 2480x3508 (300DPI A4) instead of locking to 90DPI!
       const maxDim = 2600;
       const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
       const out = document.createElement("canvas");
@@ -465,7 +439,7 @@ async function buildSampleContractPages() {
   overlays.seal.widthRatio = (overlays.seal.heightRatio * pg.ptHeight) / pg.ptWidth;
 
   updateDocBanner(
-    `📄 当前合同：<strong>3 页真实矢量 PDF 合同样张 (${pg.ptWidth.toFixed(1)} × ${pg.ptHeight.toFixed(1)} pt · 预览分辨率 ${pg.widthPx}×${pg.heightPx}px)</strong> · 可直接拖入您的真实 <code>.pdf</code> 合同`
+    `📄 当前合同：<strong>3 页真实矢量 PDF 合同样张 (${pg.ptWidth.toFixed(1)} × ${pg.ptHeight.toFixed(1)} pt · 预览分辨率 ${pg.widthPx}×${pg.heightPx}px)</strong> · 全功能无水印免费导出`
   );
   rebuildPageTabs();
   renderPerforationStrip();
@@ -650,26 +624,15 @@ function composePageToCanvas(pageIndex, outCanvas, includePreviewWatermark) {
 
   if (includePreviewWatermark) {
     ctx.save();
-    ctx.fillStyle = "rgba(185, 28, 28, 0.15)";
-    ctx.font = `bold ${Math.round(H * 0.021)}px -apple-system, PingFang SC, sans-serif`;
-    ctx.translate(W - Math.round(W * 0.13), H / 2);
-    ctx.rotate(-Math.PI / 2);
-    ctx.textAlign = "center";
-    ctx.fillText("骑缝预览模式 · 解锁 Pro (¥15) 导出无水印多页矢量 PDF", 0, 0);
     ctx.restore();
   }
 }
 
 function renderContractStage() {
   if (!contractPages.length) return;
-  composePageToCanvas(
-    activePageIdx,
-    contractStageCanvas,
-    !isPro && document.getElementById("enablePerforationToggle").checked && contractPages.length >= 2
-  );
+  composePageToCanvas(activePageIdx, contractStageCanvas, false);
 }
 
-// Drag & Drop Signature / Main Seal on contractStageCanvas using normalized ratios
 let dragTarget = null;
 let dragOffset = { dxRatio: 0, dyRatio: 0 };
 
@@ -741,7 +704,7 @@ dropStage.addEventListener("drop", (e) => {
 
 document.getElementById("resetSampleContractBtn").addEventListener("click", buildSampleContractPages);
 
-// ---- 5. Free Single-Page Vector PDF / PNG & Pro Multi-Page Perforated Vector PDF Exports ----
+// ---- 5. 100% Free Single-Page & Multi-Page Perforated Vector PDF / PNG Exports ----
 
 function buildOverlayPayloads() {
   const mainSealPng = dataUrlToUint8Array(hiSealCanvas.toDataURL("image/png"));
@@ -767,7 +730,6 @@ function downloadPdfBytes(pdfBytes, fileName) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1500);
 }
 
-// Free single-page stamped vector PDF export (without multi-page Pro perforation)
 document.getElementById("exportFreeSinglePdfBtn").addEventListener("click", async () => {
   if (!contractPages.length) return;
   const { mainSeal, signature } = buildOverlayPayloads();
@@ -789,11 +751,7 @@ document.getElementById("exportSinglePreviewBtn").addEventListener("click", () =
 });
 
 document.getElementById("exportProPdfBtn").addEventListener("click", async () => {
-  if (!isPro) {
-    openCheckoutModal("single");
-    return;
-  }
-  if (!contractPages.length) return;
+  if (!isPro || !contractPages.length) return;
 
   const perfEnabled = document.getElementById("enablePerforationToggle").checked && contractPages.length >= 2;
   const { mainSeal, signature } = buildOverlayPayloads();
@@ -816,10 +774,7 @@ document.getElementById("exportProPdfBtn").addEventListener("click", async () =>
 });
 
 document.getElementById("exportProPngZipBtn").addEventListener("click", () => {
-  if (!isPro) {
-    openCheckoutModal("single");
-    return;
-  }
+  if (!isPro) return;
   const tempCanvas = document.createElement("canvas");
   contractPages.forEach((_, idx) => {
     composePageToCanvas(idx, tempCanvas, false);
@@ -830,140 +785,22 @@ document.getElementById("exportProPngZipBtn").addEventListener("click", () => {
   });
 });
 
-// ---- 6. Unified Checkout Modal & Ed25519 License Activation ----
+// ---- 6. Studio Contact Copy Helpers ----
 
-const checkoutModal = document.getElementById("checkoutModal");
-
-function syncCheckoutPlanUI() {
-  document.getElementById("planSingleCard").classList.toggle("active", selectedPlan === "single");
-  document.getElementById("planAllAccessCard").classList.toggle("active", selectedPlan === "all_access");
-
-  const cmd = buildOrderCommand(selectedPlan, PRODUCT_SLUG);
-  document.getElementById("orderCommandBox").textContent = cmd;
-
-  const subject = selectedPlan === "all_access"
-    ? "选购 OPC 全站通票 p=* (¥39 / $14.99)"
-    : "选购 seal-pdf Pro 单品永久买断 (¥15)";
-  const mailtoHref = `mailto:${SUPPORT_EMAIL_QQ}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(cmd)}`;
-  document.getElementById("mailtoQuickQqLink").href = mailtoHref;
-}
-
-function openCheckoutModal(defaultPlan = "single") {
-  selectedPlan = defaultPlan;
-  syncCheckoutPlanUI();
-  document.getElementById("copyFeedbackMsg").textContent = "";
-  checkoutModal.hidden = false;
-  document.getElementById("modalOpcTokenInput").value = document.getElementById("opcTokenInput").value;
-}
-
-function closeCheckoutModal() {
-  checkoutModal.hidden = true;
-}
-
-document.getElementById("openCheckoutTopBtn").addEventListener("click", () => openCheckoutModal("single"));
-document.getElementById("openSingleCheckoutBtn").addEventListener("click", () => openCheckoutModal("single"));
-document.getElementById("openAllAccessCheckoutBtn").addEventListener("click", () => openCheckoutModal("all_access"));
-document.getElementById("closeCheckoutModalBtn").addEventListener("click", closeCheckoutModal);
-checkoutModal.addEventListener("click", (e) => {
-  if (e.target === checkoutModal) closeCheckoutModal();
+document.getElementById("copyQqBtn")?.addEventListener("click", () => {
+  copyTextWithFeedback(SUPPORT_QQ, "微信/QQ");
 });
-
-document.getElementById("planSingleCard").addEventListener("click", () => {
-  selectedPlan = "single";
-  syncCheckoutPlanUI();
+document.getElementById("copyQqMailBtn")?.addEventListener("click", () => {
+  copyTextWithFeedback(SUPPORT_EMAIL_QQ, "官方邮箱");
 });
-document.getElementById("planAllAccessCard").addEventListener("click", () => {
-  selectedPlan = "all_access";
-  syncCheckoutPlanUI();
-});
-
-document.getElementById("copyOrderCmdBtn").addEventListener("click", () => {
-  copyTextWithFeedback(buildOrderCommand(selectedPlan, PRODUCT_SLUG), "订单口令");
-});
-document.getElementById("copyQqBtn").addEventListener("click", () => {
-  copyTextWithFeedback(SUPPORT_QQ, "客服 QQ");
-});
-document.getElementById("copyQqMailBtn").addEventListener("click", () => {
-  copyTextWithFeedback(SUPPORT_EMAIL_QQ, "QQ 邮箱");
-});
-document.getElementById("copyGmailBtn").addEventListener("click", () => {
-  copyTextWithFeedback(SUPPORT_EMAIL_GMAIL, "Gmail 邮箱");
-});
-
-function syncProState(unlocked, payload = null) {
-  isPro = unlocked;
-  const dot = document.getElementById("licenseDot");
-  const title = document.getElementById("licenseTitle");
-  const pdfBtn = document.getElementById("exportProPdfBtn");
-  const pngBtn = document.getElementById("exportProPngZipBtn");
-  const topBtn = document.getElementById("openCheckoutTopBtn");
-
-  if (unlocked) {
-    const scopeLabel = payload?.p === "*" ? "全站通票 All-Access" : (payload?.e || PRODUCT_SLUG);
-    dot.classList.add("ok");
-    title.textContent = `已解锁 Pro 永久版（授权范围：${scopeLabel}）`;
-    pdfBtn.textContent = "⬇️ 导出无水印全套骑缝合同多页矢量 PDF";
-    pngBtn.textContent = "⬇️ 批量导出各页 300DPI 无损 PNG";
-    topBtn.textContent = "✅ 已解锁 Pro 永久版";
-  } else {
-    dot.classList.remove("ok");
-    title.textContent = "当前版本：免费版（透明抠图与单页盖章 PDF 免费 · 多页骑缝 PDF 需激活）";
-    pdfBtn.textContent = "🔒 导出无水印全套骑缝合同多页 PDF (Pro ¥15)";
-    pngBtn.textContent = "🔒 批量导出各页 300DPI 无损 PNG (Pro)";
-    topBtn.textContent = "💎 解锁 Pro ¥15 · 全站通票 ¥39";
-  }
-  renderContractStage();
-}
-
-async function handleTokenActivation(rawToken, feedbackEl) {
-  const token = String(rawToken || "").trim();
-  const res = await verifyLicenseToken(token, { expectedProduct: PRODUCT_SLUG });
-  if (res.valid) {
-    try { localStorage.setItem(STORAGE_KEY, token); } catch {}
-    document.getElementById("opcTokenInput").value = token;
-    document.getElementById("modalOpcTokenInput").value = token;
-    const scopeText = res.payload?.p === "*" ? "全站通票 (p=\"*\")" : "Seal-PDF Pro";
-    feedbackEl.style.color = "#15803d";
-    feedbackEl.textContent = `✅ Ed25519 验签通过（${scopeText}）！无水印骑缝章与多页矢量 PDF 导出已永久解锁。`;
-    syncProState(true, res.payload);
-    setTimeout(() => {
-      if (!checkoutModal.hidden) closeCheckoutModal();
-    }, 900);
-  } else {
-    feedbackEl.style.color = "#b91c1c";
-    feedbackEl.textContent = `❌ 激活失败（${res.reason}），请检查完整 OPC1. 激活码。`;
-    syncProState(false);
-  }
-}
-
-document.getElementById("activateBtn").addEventListener("click", () => {
-  handleTokenActivation(
-    document.getElementById("opcTokenInput").value,
-    document.getElementById("activateMsg")
-  );
-});
-
-document.getElementById("modalActivateBtn").addEventListener("click", () => {
-  handleTokenActivation(
-    document.getElementById("modalOpcTokenInput").value,
-    document.getElementById("modalActivateMsg")
-  );
+document.getElementById("copyGmailBtn")?.addEventListener("click", () => {
+  copyTextWithFeedback(SUPPORT_EMAIL_GMAIL, "海外 Gmail");
 });
 
 (async () => {
-  syncCheckoutPlanUI();
   refreshSealCanvas();
   generateShadowedPaperSample();
   await buildSampleContractPages();
-
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) {
-      document.getElementById("opcTokenInput").value = saved;
-      const res = await verifyLicenseToken(saved, { expectedProduct: PRODUCT_SLUG });
-      if (res.valid) syncProState(true, res.payload);
-    }
-  } catch {}
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("./sw.js").catch(() => {});

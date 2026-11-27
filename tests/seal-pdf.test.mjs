@@ -62,9 +62,13 @@ test("src/seal-engine.mjs and docs/seal-engine.js stay byte-identical, vendor bu
   assert.ok(swText.includes("./vendor/pdf.worker.min.mjs"));
 
   const htmlText = fs.readFileSync(path.join(ROOT, "docs", "index.html"), "utf8");
+  const appText = fs.readFileSync(path.join(ROOT, "docs", "app.js"), "utf8");
   assert.ok(htmlText.includes('accept="application/pdf,image/*,.pdf"'));
-  assert.ok(htmlText.includes("¥39 / $14.99"));
-  assert.ok(htmlText.includes("3152557994"));
+  assert.equal(htmlText.includes("OPC1."), false);
+  assert.ok(appText.includes("let isPro = true;"));
+  assert.ok(htmlText.includes("数创引擎工作室"));
+  assert.ok(htmlText.includes("3152557994@qq.com"));
+  assert.ok(htmlText.includes("严禁伪造、变造任何他人或未经授权机构的印章"));
   assert.equal(htmlText.includes("168"), false);
   assert.equal(htmlText.includes("$49"), false);
 

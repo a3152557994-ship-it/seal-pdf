@@ -1,12 +1,13 @@
 # Seal-PDF (真透明签章与真实矢量 PDF 骑缝盖章离线版)
 
-> 100% Client-Side Offline True-Alpha Handwritten Signature Extractor, Pressure-Sensitive Signature Pad, Compliant Electronic Seal Layout Engine, and Lossless Vector Multi-Page PDF Perforation (Straddle) Stamp Exporter.
+> 100% Free & Open Source Client-Side Offline True-Alpha Handwritten Signature Extractor, Pressure-Sensitive Signature Pad, Compliant Electronic Seal Layout Engine, and Lossless Vector Multi-Page PDF Perforation (Straddle) Stamp Exporter.
 
 - Live Offline PWA: https://a3152557994-ship-it.github.io/seal-pdf/
+- OPC Free Hub (18 Tools): https://a3152557994-ship-it.github.io/opc-tools/
 - Repository: https://github.com/a3152557994-ship-it/seal-pdf
 - Product Slug: `seal-pdf`
-- Pricing: Free camera signature transparent extraction & single-page stamped vector PDF export; Pro ¥15 RMB lifetime buyout or All-Access Pass (`p="*"`) ¥39 RMB / $14.99 USD (offline `OPC1.` Ed25519 license)
-- Contact: QQ 3152557994 · 3152557994@qq.com / a3152557994@gmail.com
+- Pricing: ¥0 / $0 — 100% Free & Open Source (camera signature transparent extraction, single-page & multi-page watermark-free perforation stamped vector PDF export, and batch 300DPI PNG export all unlocked free without activation keys)
+- Enterprise Customization (数创引擎工作室): Official Email `3152557994@qq.com` / `a3152557994@gmail.com` · WeChat/QQ `3152557994`
 
 ## Key Technical Features
 1. **True Vector Multi-Page PDF Engine (Local `pdf.js` + `pdf-lib`)**: Directly loads real `.pdf` contracts with high-DPI preview and embeds 300DPI transparent PNG perforation slices onto each original PDF page while preserving 100% of vector text sharpness.
