@@ -472,3 +472,13 @@ input[type="range"] { width: 100%; accent-color: var(--red); }
   font-size: 12px;
 }
 .footer a { color: var(--red); text-decoration: none; }
+
+/* Leave room for wrapped labels and the privacy notice above the header. */
+.topbar-inner { height: auto; min-height: 64px; padding-block: 9px; gap: 10px; }
+.topbar-inner > * { min-width: 0; max-width: 100%; }
+@media (max-width: 850px) {
+  .topbar { position: static; }
+  .topbar-inner, .topbar-inner > div:not(.brand) { flex-wrap: wrap; }
+  .topbar-inner .brand { flex-basis: 100%; }
+  .topbar-inner a, .topbar-inner button { white-space: normal; text-align: center; }
+}
